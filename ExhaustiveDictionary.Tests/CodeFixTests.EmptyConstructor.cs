@@ -1,5 +1,3 @@
-using Microsoft.CodeAnalysis.CSharp.Testing;
-using Microsoft.CodeAnalysis.Testing;
 using Verify = Microsoft.CodeAnalysis.CSharp.Testing.CSharpCodeFixVerifier<
     ExhaustiveDictionary.EnumDictionaryAnalyzer,
     ExhaustiveDictionary.AddMissingEnumValuesCodeFixProvider,
