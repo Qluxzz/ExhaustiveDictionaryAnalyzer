@@ -14,4 +14,5 @@ version of its own; pass one, such as
 
 The push uses nuget.org trusted publishing (`NuGet/login`), so no API key is stored in the
 repository. One-time setup on nuget.org: add a trusted publishing policy for the GitHub repository
-`Qluxzz/exhaustive-analyzer` and the workflow file `publish.yml`.
+`Qluxzz/ExhaustiveDictionaryAnalyzer` and the workflow file `publish.yml`, with the environment
+left empty because the publish job does not declare one.
