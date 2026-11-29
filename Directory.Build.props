@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      IDE0005 (unnecessary using directive) is only reported when the build produces documentation
+      and runs code style analyzers, so both switches are what makes the rule exist at all.
+    -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <WarningsAsErrors>$(WarningsAsErrors);IDE0005</WarningsAsErrors>
+    <!-- The documentation file is here for IDE0005; missing XML comments are not enforced. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+</Project>
