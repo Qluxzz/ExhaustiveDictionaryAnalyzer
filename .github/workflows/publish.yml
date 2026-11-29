@@ -1,0 +1,55 @@
+name: Publish
+
+# Publishes the analyzer to nuget.org when a GitHub release is published. The release's tag is
+# the version, such as v2.0.0 or v2.0.0-beta.1.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Read the version from the tag
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The release's tag '$TAG' is not a version like v2.0.0 or v2.0.0-beta.1"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  ci:
+    uses: ./.github/workflows/main.yml
+
+  publish:
+    needs: [version, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Trusted publishing: NuGet/login trades GitHub's OIDC token for a short-lived API key, so
+      # no long-lived key is stored in the repository.
+      id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - run: dotnet pack ExhaustiveDictionary.Package -c Release -o artifacts -p:Version="$VERSION"
+      - uses: NuGet/login@v1
+        id: login
+        with:
+          # The nuget.org account that owns the package, which is public anyway.
+          user: Qluxzz
+      # --skip-duplicate lets a failed run be re-run after the package was already pushed.
+      - run: dotnet nuget push "artifacts/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate

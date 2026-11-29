@@ -3,12 +3,14 @@
     <TargetFramework>netstandard2.0</TargetFramework>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
-    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
   </PropertyGroup>
 
   <PropertyGroup>
     <PackageId>ExhaustiveDictionary.Analyzer</PackageId>
-    <PackageVersion>2.0.0</PackageVersion>
+    <!--
+      No PackageVersion: the version of the package comes from the release tag in
+      publish.yml. A local pack needs -p:Version=<version> to be named after one.
+    -->
     <Authors>Qluxzz</Authors>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

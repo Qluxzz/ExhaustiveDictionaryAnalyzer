@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="ExhaustiveDictionary.Attribute/ExhaustiveDictionary.Attribute.csproj" />
+  <Project Path="ExhaustiveDictionary.CodeFixes/ExhaustiveDictionary.CodeFixes.csproj" />
+  <Project Path="ExhaustiveDictionary.Package/ExhaustiveDictionary.Package.csproj" />
+  <Project Path="ExhaustiveDictionary.Tests/ExhaustiveDictionary.Tests.csproj" />
+  <Project Path="ExhaustiveDictionary/ExhaustiveDictionary.csproj" />
+</Solution>
