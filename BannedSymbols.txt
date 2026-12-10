@@ -1,0 +1,6 @@
+# Ban all usage of System.DateTime
+T:System.DateTime; Use DateTimeOffset, read from an injected TimeProvider, for timezone safety and testability.
+
+# Ban reading the clock directly, so tests can control time
+P:System.DateTimeOffset.Now; Inject TimeProvider and call GetUtcNow() instead.
+P:System.DateTimeOffset.UtcNow; Inject TimeProvider and call GetUtcNow() instead.

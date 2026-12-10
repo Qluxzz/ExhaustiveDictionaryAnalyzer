@@ -27,11 +27,24 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+  # Rules recorded as unshipped would be published without a release entry in
+  # AnalyzerReleases.Shipped.md, so a release must move them there first (see HOW_TO_RELASE.md).
+  unshipped-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that no rules are left unshipped
+        run: |
+          if grep -E '^[A-Z]+[0-9]+ *\|' ExhaustiveDictionary/AnalyzerReleases.Unshipped.md; then
+            echo "::error::Move the rules above from AnalyzerReleases.Unshipped.md into AnalyzerReleases.Shipped.md under '## Release ${GITHUB_REF_NAME#v}' (see HOW_TO_RELASE.md)"
+            exit 1
+          fi
+
   ci:
     uses: ./.github/workflows/main.yml
 
   publish:
-    needs: [version, ci]
+    needs: [version, unshipped-rules, ci]
     runs-on: ubuntu-latest
     permissions:
       contents: read

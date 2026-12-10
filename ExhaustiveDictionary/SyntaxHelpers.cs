@@ -1,65 +1,77 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace ExhaustiveDictionary
+namespace ExhaustiveDictionary;
+
+public static class SyntaxHelpers
 {
-    public static class SyntaxHelpers
+    /// <summary>
+    /// Finds the key type through the dictionary interface the type implements, since a type
+    /// deriving from a dictionary, such as <c>class ColorMap : Dictionary&lt;Color, string&gt;</c>,
+    /// has no type arguments of its own.
+    /// </summary>
+    public static ITypeSymbol? GetDictionaryKeyType(ITypeSymbol type)
     {
-        public static InitializerExpressionSyntax ExtractInitializerList(
-            EqualsValueClauseSyntax initializer
-        )
-        {
-            if (initializer == null)
-                return null;
-
-            return ExtractFromExpression(initializer.Value);
-        }
-
-        private static InitializerExpressionSyntax ExtractFromExpression(
-            ExpressionSyntax expression
-        )
-        {
-            if (expression is ImplicitObjectCreationExpressionSyntax ioc)
-                return ioc.Initializer;
-
-            if (expression is ObjectCreationExpressionSyntax oc)
-                return oc.Initializer;
-
-            // Unwrap chained method calls like .ToFrozenDictionary() / .ToImmutableDictionary()
-            if (
-                expression is InvocationExpressionSyntax invocation
-                && invocation.Expression is MemberAccessExpressionSyntax memberAccess
+        return new[] { type }
+            .Concat(type.AllInterfaces)
+            .OfType<INamedTypeSymbol>()
+            .FirstOrDefault(candidate =>
+                candidate.OriginalDefinition.ToString()
+                    is "System.Collections.Generic.IDictionary<TKey, TValue>"
+                        or "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>"
             )
-                return ExtractFromExpression(memberAccess.Expression);
+            ?.TypeArguments[0];
+    }
 
+    public static InitializerExpressionSyntax? ExtractInitializerList(
+        EqualsValueClauseSyntax? initializer
+    )
+    {
+        if (initializer is null)
             return null;
-        }
 
-        public static List<object> GetProvidedKeys(
-            InitializerExpressionSyntax initList,
-            SemanticModel semanticModel
-        )
+        return ExtractFromExpression(initializer.Value);
+    }
+
+    private static InitializerExpressionSyntax? ExtractFromExpression(ExpressionSyntax expression)
+    {
+        return expression switch
         {
-            return initList
-                .Expressions.OfType<InitializerExpressionSyntax>()
-                .Select(expr =>
-                    expr.Expressions.OfType<MemberAccessExpressionSyntax>().FirstOrDefault()
-                )
-                .Where(expr => expr != null)
-                .Concat(
-                    initList
-                        .Expressions.OfType<AssignmentExpressionSyntax>()
-                        .SelectMany(x =>
-                            ((ImplicitElementAccessSyntax)x.Left).ArgumentList.Arguments
-                        )
-                        .Select(arg => arg.Expression)
-                )
-                .Select(expr => semanticModel.GetConstantValue(expr))
-                .Where(val => val.HasValue)
-                .Select(val => val.Value)
-                .ToList();
-        }
+            ImplicitObjectCreationExpressionSyntax implicitCreation => implicitCreation.Initializer,
+            ObjectCreationExpressionSyntax creation => creation.Initializer,
+            // Unwrap chained method calls like .ToFrozenDictionary() / .ToImmutableDictionary()
+            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax memberAccess } =>
+                ExtractFromExpression(memberAccess.Expression),
+            _ => null,
+        };
+    }
+
+    public static List<object> GetProvidedKeys(
+        InitializerExpressionSyntax initList,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken
+    )
+    {
+        var collectionInitializerKeys = initList
+            .Expressions.OfType<InitializerExpressionSyntax>()
+            .SelectMany(entry => entry.Expressions.OfType<MemberAccessExpressionSyntax>().Take(1));
+
+        var indexerKeys = initList
+            .Expressions.OfType<AssignmentExpressionSyntax>()
+            .Select(assignment => assignment.Left)
+            .OfType<ImplicitElementAccessSyntax>()
+            .SelectMany(elementAccess => elementAccess.ArgumentList.Arguments)
+            .Select(argument => argument.Expression);
+
+        return collectionInitializerKeys
+            .Concat(indexerKeys)
+            .Select(key => semanticModel.GetConstantValue(key, cancellationToken))
+            .Where(constant => constant.HasValue)
+            .Select(constant => constant.Value)
+            .OfType<object>()
+            .ToList();
     }
 }

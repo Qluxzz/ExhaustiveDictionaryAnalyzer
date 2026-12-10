@@ -11,278 +11,255 @@ using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace ExhaustiveDictionary
+namespace ExhaustiveDictionary;
+
+[
+    ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(AddMissingEnumValuesCodeFixProvider)),
+    Shared
+]
+public class AddMissingEnumValuesCodeFixProvider : CodeFixProvider
 {
-    [
-        ExportCodeFixProvider(
-            LanguageNames.CSharp,
-            Name = nameof(AddMissingEnumValuesCodeFixProvider)
-        ),
-        Shared
-    ]
-    public class AddMissingEnumValuesCodeFixProvider : CodeFixProvider
+    private enum EntryStyle
     {
-        public sealed override ImmutableArray<string> FixableDiagnosticIds
+        // { Color.Red, "" }
+        CollectionInitializer,
+
+        // [Color.Red] = ""
+        Indexer,
+    }
+
+    public sealed override ImmutableArray<string> FixableDiagnosticIds =>
+        ImmutableArray.Create(EnumDictionaryAnalyzer.ExhaustiveRule.Id);
+
+    public sealed override FixAllProvider GetFixAllProvider()
+    {
+        // See https://github.com/dotnet/roslyn/blob/main/docs/analyzers/FixAllProvider.md for more information on Fix All Providers
+        return WellKnownFixAllProviders.BatchFixer;
+    }
+
+    public sealed override async Task RegisterCodeFixesAsync(CodeFixContext context)
+    {
+        var root = await GetSyntaxRootAsync(context.Document, context.CancellationToken)
+            .ConfigureAwait(false);
+
+        foreach (var diagnostic in context.Diagnostics)
         {
-            get { return ImmutableArray.Create(EnumDictionaryAnalyzer.ExhaustiveRule.Id); }
-        }
-
-        public sealed override FixAllProvider GetFixAllProvider()
-        {
-            // See https://github.com/dotnet/roslyn/blob/main/docs/analyzers/FixAllProvider.md for more information on Fix All Providers
-            return WellKnownFixAllProviders.BatchFixer;
-        }
-
-        public sealed override async Task RegisterCodeFixesAsync(CodeFixContext context)
-        {
-            var root = await context
-                .Document.GetSyntaxRootAsync(context.CancellationToken)
-                .ConfigureAwait(false);
-
-            var diagnostic = context.Diagnostics.First();
-
-            var diagnosticSpan = diagnostic.Location.SourceSpan;
-
-            // Find the type declaration identified by the diagnostic.
-            var declaration = root.FindToken(diagnosticSpan.Start)
-                .Parent.AncestorsAndSelf()
-                .Where(x => x is FieldDeclarationSyntax || x is PropertyDeclarationSyntax)
-                .First();
+            // The analyzer reports on the identifier of a field's variable or of a property, so
+            // a field declaring several variables gets the fix applied to the reported one.
+            var declaration = root.FindToken(diagnostic.Location.SourceSpan.Start)
+                .Parent?.AncestorsAndSelf()
+                .FirstOrDefault(x => x is VariableDeclaratorSyntax or PropertyDeclarationSyntax);
 
             if (declaration is null)
-                return;
+                continue;
 
-            // Register a code action that will invoke the fix.
             context.RegisterCodeFix(
                 CodeAction.Create(
                     title: "Add missing values from enum",
-                    createChangedDocument: c =>
-                        AddMissingEnumValuesAsync(
-                            context.Document,
-                            declaration,
-                            context.CancellationToken
-                        ),
+                    createChangedDocument: cancellationToken =>
+                        AddMissingEnumValuesAsync(context.Document, declaration, cancellationToken),
                     equivalenceKey: "Add missing values from enum"
                 ),
                 diagnostic
             );
         }
+    }
 
-        private static async Task<Document> AddMissingEnumValuesAsync(
-            Document document,
-            SyntaxNode node,
-            CancellationToken cancellationToken
-        )
+    private static async Task<Document> AddMissingEnumValuesAsync(
+        Document document,
+        SyntaxNode node,
+        CancellationToken cancellationToken
+    )
+    {
+        var semanticModel = await document
+            .GetSemanticModelAsync(cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new InvalidOperationException(
+                $"Document '{document.FilePath}' has no semantic model, but C# documents always have one."
+            );
+        var root = await GetSyntaxRootAsync(document, cancellationToken).ConfigureAwait(false);
+
+        var (typeSyntax, initializer) = node switch
         {
-            var semanticModel = await document.GetSemanticModelAsync(cancellationToken);
+            VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax declaration } variable => (
+                declaration.Type,
+                variable.Initializer
+            ),
+            PropertyDeclarationSyntax property => (property.Type, property.Initializer),
+            // RegisterCodeFixesAsync only passes variable declarators and property declarations,
+            // and a variable declarator always sits inside a variable declaration.
+            _ => throw new InvalidOperationException(
+                $"{nameof(AddMissingEnumValuesAsync)} was called with {node.Kind()}, but only handles variable declarators and property declarations."
+            ),
+        };
 
-            TypeSyntax typeSyntax;
-            EqualsValueClauseSyntax initializer;
+        // The analyzer only reports EXHAUSTIVEDICT0001 after resolving the declared type to a
+        // dictionary type with an enum key.
+        var keyType = semanticModel.GetTypeInfo(typeSyntax, cancellationToken).Type
+            is { } declaredType
+            ? SyntaxHelpers.GetDictionaryKeyType(declaredType)
+            : null;
+        if (keyType is null)
+            throw new InvalidOperationException(
+                $"Expected '{typeSyntax}' at {typeSyntax.GetLocation().GetLineSpan()} to resolve to a dictionary type."
+            );
 
-            if (node is FieldDeclarationSyntax fieldDeclaration)
+        var enumValues = keyType
+            .GetMembers()
+            .OfType<IFieldSymbol>()
+            .Where(f => f.HasConstantValue)
+            .ToList();
+
+        // Case: no initializer, or a collection expression (e.g. = []) – replace with new() { ... }
+        if (initializer is null || initializer.Value is CollectionExpressionSyntax)
+        {
+            var newCreation = SyntaxFactory
+                .ImplicitObjectCreationExpression()
+                .WithInitializer(
+                    CreateInlineInitializerExpression(
+                        CreateInitializerEntries(enumValues, EntryStyle.CollectionInitializer)
+                    )
+                );
+            var equalsClause = SyntaxFactory.EqualsValueClause(newCreation);
+
+            SyntaxNode newDeclaration = node switch
             {
-                typeSyntax = fieldDeclaration.Declaration.Type;
-                initializer = fieldDeclaration.Declaration.Variables.First().Initializer;
-            }
-            else if (node is PropertyDeclarationSyntax propertyDeclaration)
+                VariableDeclaratorSyntax variable => variable.WithInitializer(equalsClause),
+                PropertyDeclarationSyntax property => property.WithInitializer(equalsClause),
+                // Narrowed to these two kinds by the switch above.
+                _ => throw new InvalidOperationException(
+                    $"Unexpected declaration kind {node.Kind()}."
+                ),
+            };
+
+            return document.WithSyntaxRoot(root.ReplaceNode(node, newDeclaration));
+        }
+
+        var initList = SyntaxHelpers.ExtractInitializerList(initializer);
+
+        // Case: = new() or new Dictionary<K,V>() with no brace initializer
+        if (initList is null)
+        {
+            var newInitList = CreateInlineInitializerExpression(
+                CreateInitializerEntries(enumValues, EntryStyle.CollectionInitializer)
+            );
+
+            return initializer.Value switch
             {
-                typeSyntax = propertyDeclaration.Type;
-                initializer = propertyDeclaration.Initializer;
-            }
-            else
-            {
-                throw new Exception($"Unhandled node type {node.Kind()}");
-            }
+                ImplicitObjectCreationExpressionSyntax implicitCreation => document.WithSyntaxRoot(
+                    root.ReplaceNode(
+                        implicitCreation,
+                        implicitCreation.WithInitializer(newInitList)
+                    )
+                ),
+                ObjectCreationExpressionSyntax creation => document.WithSyntaxRoot(
+                    root.ReplaceNode(creation, creation.WithInitializer(newInitList))
+                ),
+                _ => document,
+            };
+        }
 
-            if (!(semanticModel.GetTypeInfo(typeSyntax).Type is INamedTypeSymbol typeSymbol))
-                throw new Exception();
+        // Case: existing initializer list – find and add missing entries
+        var providedKeys = SyntaxHelpers.GetProvidedKeys(
+            initList,
+            semanticModel,
+            cancellationToken
+        );
+        var missingValues = enumValues
+            .Where(x => !providedKeys.Any(key => Equals(key, x.ConstantValue)))
+            .ToList();
 
-            var enumValues = typeSymbol
-                .TypeArguments[0]
-                .GetMembers()
-                .OfType<IFieldSymbol>()
-                .Where(f => f.HasConstantValue)
-                .ToList();
+        if (missingValues.Count == 0)
+            return document;
 
-            var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+        var entryStyle =
+            initList.Expressions.FirstOrDefault() is AssignmentExpressionSyntax
+                ? EntryStyle.Indexer
+                : EntryStyle.CollectionInitializer;
+        var missingEntries = CreateInitializerEntries(missingValues, entryStyle);
 
-            // Case: collection expression (e.g., = []) – replace with new() { ... }
-            if (initializer?.Value is CollectionExpressionSyntax)
-            {
-                var allEntries = CreateInitializerEntries(enumValues, useIndexerStyle: false);
-                var newInitList = CreateInlineInitializerExpression(allEntries);
-                var newCreation = SyntaxFactory
-                    .ImplicitObjectCreationExpression()
-                    .WithInitializer(newInitList);
-                var equalsClause = SyntaxFactory.EqualsValueClause(newCreation);
-
-                SyntaxNode newDeclaration;
-                if (node is FieldDeclarationSyntax fdCe)
-                {
-                    var varDeclarator = fdCe.Declaration.Variables.First();
-                    var newVarDeclarator = varDeclarator.WithInitializer(equalsClause);
-                    var newVarDecl = fdCe.Declaration.WithVariables(
-                        SyntaxFactory.SingletonSeparatedList(newVarDeclarator)
-                    );
-                    newDeclaration = fdCe.WithDeclaration(newVarDecl);
-                }
-                else
-                {
-                    var pd = (PropertyDeclarationSyntax)node;
-                    newDeclaration = pd.WithInitializer(equalsClause);
-                }
-
-                return document.WithSyntaxRoot(root.ReplaceNode(node, newDeclaration));
-            }
-
-            // Case: no initializer (e.g., = is missing entirely)
-            if (initializer == null)
-            {
-                var allEntries = CreateInitializerEntries(enumValues, useIndexerStyle: false);
-                var newInitList = CreateInlineInitializerExpression(allEntries);
-                var newCreation = SyntaxFactory
-                    .ImplicitObjectCreationExpression()
-                    .WithInitializer(newInitList);
-                var equalsClause = SyntaxFactory.EqualsValueClause(newCreation);
-
-                SyntaxNode newDeclaration;
-                if (node is FieldDeclarationSyntax fd)
-                {
-                    var varDeclarator = fd.Declaration.Variables.First();
-                    var newVarDeclarator = varDeclarator.WithInitializer(equalsClause);
-                    var newVarDecl = fd.Declaration.WithVariables(
-                        SyntaxFactory.SingletonSeparatedList(newVarDeclarator)
-                    );
-                    newDeclaration = fd.WithDeclaration(newVarDecl);
-                }
-                else
-                {
-                    var pd = (PropertyDeclarationSyntax)node;
-                    newDeclaration = pd.WithInitializer(equalsClause);
-                }
-
-                return document.WithSyntaxRoot(root.ReplaceNode(node, newDeclaration));
-            }
-
-            // Extract the initializer list (handles ImplicitObjectCreation and ObjectCreation)
-            var initList = SyntaxHelpers.ExtractInitializerList(initializer);
-
-            // Case: = new() or new Dictionary<K,V>() with no brace initializer
-            if (initList == null)
-            {
-                var allEntries = CreateInitializerEntries(enumValues, useIndexerStyle: false);
-                var newInitList = CreateInlineInitializerExpression(allEntries);
-
-                if (initializer.Value is ImplicitObjectCreationExpressionSyntax iocNoInit)
-                {
-                    var newCreation = iocNoInit.WithInitializer(newInitList);
-                    return document.WithSyntaxRoot(root.ReplaceNode(iocNoInit, newCreation));
-                }
-                else if (initializer.Value is ObjectCreationExpressionSyntax ocNoInit)
-                {
-                    var newCreation = ocNoInit.WithInitializer(newInitList);
-                    return document.WithSyntaxRoot(root.ReplaceNode(ocNoInit, newCreation));
-                }
-
-                return document;
-            }
-
-            // Case: existing initializer list – find and add missing entries
-            var providedKeys = SyntaxHelpers.GetProvidedKeys(initList, semanticModel);
-            var missingValues = enumValues
-                .Where(x => !providedKeys.Contains(x.ConstantValue))
-                .ToList();
-
-            if (!missingValues.Any())
-                return document;
-
-            var useIndexerStyle =
-                initList.Expressions.FirstOrDefault() is AssignmentExpressionSyntax;
-            var missingEntries = CreateInitializerEntries(missingValues, useIndexerStyle);
-
-            InitializerExpressionSyntax updatedInitList;
-            if (!initList.Expressions.Any())
-            {
+        var updatedInitList =
+            initList.Expressions.Count == 0
                 // Empty ObjectInitializerExpression (e.g. "{ }") must be replaced with the
                 // correct CollectionInitializerExpression kind so the syntax is valid.
-                updatedInitList = SyntaxFactory.InitializerExpression(
+                ? SyntaxFactory.InitializerExpression(
                     SyntaxKind.CollectionInitializerExpression,
-                    SyntaxFactory.SeparatedList<ExpressionSyntax>(missingEntries)
-                );
-            }
-            else
-            {
-                updatedInitList = initList.WithExpressions(
-                    initList.Expressions.AddRange(missingEntries)
-                );
-            }
+                    SyntaxFactory.SeparatedList(missingEntries)
+                )
+                : initList.WithExpressions(initList.Expressions.AddRange(missingEntries));
 
-            return document.WithSyntaxRoot(root.ReplaceNode(initList, updatedInitList));
-        }
+        return document.WithSyntaxRoot(root.ReplaceNode(initList, updatedInitList));
+    }
 
-        private static IEnumerable<ExpressionSyntax> CreateInitializerEntries(
-            IEnumerable<IFieldSymbol> fields,
-            bool useIndexerStyle
-        )
-        {
-            return fields.Select(field =>
-            {
-                var keyExpression = MakeMemberAccess(field);
-                var valueExpression = MakeEmptyString();
-
-                if (useIndexerStyle)
-                {
-                    // [Color.Red] = ""
-                    return (ExpressionSyntax)
-                        SyntaxFactory.AssignmentExpression(
-                            SyntaxKind.SimpleAssignmentExpression,
-                            SyntaxFactory.ImplicitElementAccess(
-                                SyntaxFactory.BracketedArgumentList(
-                                    SyntaxFactory.SingletonSeparatedList(
-                                        SyntaxFactory.Argument(keyExpression)
-                                    )
-                                )
-                            ),
-                            valueExpression
-                        );
-                }
-                else
-                {
-                    // { Color.Red, "" }
-                    return SyntaxFactory.InitializerExpression(
-                        SyntaxKind.ComplexElementInitializerExpression,
-                        SyntaxFactory.SeparatedList<ExpressionSyntax>(
-                            new SyntaxNodeOrToken[]
-                            {
-                                keyExpression,
-                                SyntaxFactory.Token(SyntaxKind.CommaToken),
-                                valueExpression,
-                            }
-                        )
-                    );
-                }
-            });
-        }
-
-        private static InitializerExpressionSyntax CreateInlineInitializerExpression(
-            IEnumerable<ExpressionSyntax> entries
-        ) =>
-            SyntaxFactory.InitializerExpression(
-                SyntaxKind.CollectionInitializerExpression,
-                SyntaxFactory.SeparatedList<ExpressionSyntax>().AddRange(entries)
-            );
-
-        private static MemberAccessExpressionSyntax MakeMemberAccess(IFieldSymbol field) =>
-            SyntaxFactory.MemberAccessExpression(
-                SyntaxKind.SimpleMemberAccessExpression,
-                SyntaxFactory.IdentifierName(field.ContainingType.Name),
-                SyntaxFactory.IdentifierName(field.Name)
-            );
-
-        private static LiteralExpressionSyntax MakeEmptyString() =>
-            SyntaxFactory.LiteralExpression(
-                SyntaxKind.StringLiteralExpression,
-                SyntaxFactory.Literal("")
+    private static async Task<SyntaxNode> GetSyntaxRootAsync(
+        Document document,
+        CancellationToken cancellationToken
+    )
+    {
+        return await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException(
+                $"Document '{document.FilePath}' has no syntax root, but C# documents always have one."
             );
     }
+
+    private static IEnumerable<ExpressionSyntax> CreateInitializerEntries(
+        IEnumerable<IFieldSymbol> fields,
+        EntryStyle entryStyle
+    )
+    {
+        return fields.Select(field =>
+        {
+            var keyExpression = MakeMemberAccess(field);
+            var valueExpression = MakeEmptyString();
+
+            return entryStyle switch
+            {
+                EntryStyle.Indexer => (ExpressionSyntax)
+                    SyntaxFactory.AssignmentExpression(
+                        SyntaxKind.SimpleAssignmentExpression,
+                        SyntaxFactory.ImplicitElementAccess(
+                            SyntaxFactory.BracketedArgumentList(
+                                SyntaxFactory.SingletonSeparatedList(
+                                    SyntaxFactory.Argument(keyExpression)
+                                )
+                            )
+                        ),
+                        valueExpression
+                    ),
+                EntryStyle.CollectionInitializer => SyntaxFactory.InitializerExpression(
+                    SyntaxKind.ComplexElementInitializerExpression,
+                    SyntaxFactory.SeparatedList<ExpressionSyntax>(
+                        new SyntaxNodeOrToken[]
+                        {
+                            keyExpression,
+                            SyntaxFactory.Token(SyntaxKind.CommaToken),
+                            valueExpression,
+                        }
+                    )
+                ),
+                _ => throw new InvalidOperationException($"Unhandled entry style {entryStyle}."),
+            };
+        });
+    }
+
+    private static InitializerExpressionSyntax CreateInlineInitializerExpression(
+        IEnumerable<ExpressionSyntax> entries
+    ) =>
+        SyntaxFactory.InitializerExpression(
+            SyntaxKind.CollectionInitializerExpression,
+            SyntaxFactory.SeparatedList<ExpressionSyntax>().AddRange(entries)
+        );
+
+    private static MemberAccessExpressionSyntax MakeMemberAccess(IFieldSymbol field) =>
+        SyntaxFactory.MemberAccessExpression(
+            SyntaxKind.SimpleMemberAccessExpression,
+            SyntaxFactory.IdentifierName(field.ContainingType.Name),
+            SyntaxFactory.IdentifierName(field.Name)
+        );
+
+    private static LiteralExpressionSyntax MakeEmptyString() =>
+        SyntaxFactory.LiteralExpression(
+            SyntaxKind.StringLiteralExpression,
+            SyntaxFactory.Literal("")
+        );
 }

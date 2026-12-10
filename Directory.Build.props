@@ -1,17 +1,57 @@
 <Project>
   <PropertyGroup>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!--
+      Some SDK-distributed .NET installations, such as distro packaged SDKs, expose
+      SDK-injected packages from a local library-packs folder. Those packages can have
+      different content hashes than the same package ID/version from NuGet.org, which
+      makes packages.lock.json differ between developer machines and CI. Disable the
+      implicit folder so lock files are generated from the configured NuGet sources.
+    -->
+    <DisableImplicitLibraryPacksFolder>true</DisableImplicitLibraryPacksFolder>
+    <!--
+      Requires you to explicitly update the lock files, instead of them being automatically
+      regenerated every time you do `dotnet build`, since that does an implicit `dotnet restore`
+    -->
+    <RestoreLockedMode>true</RestoreLockedMode>
+    <!-- Analyzers and code fixes are loaded by the compiler and IDEs, so they must target netstandard2.0. -->
     <TargetFramework>netstandard2.0</TargetFramework>
+    <!-- netstandard2.0 defaults to C# 7.3, which has no nullable reference types. -->
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
     <!-- Only ExhaustiveDictionary.Package ships; everything else is build output for it. -->
     <IsPackable>false</IsPackable>
-
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <!--
       IDE0005 (unnecessary using directive) is only reported when the build produces documentation
       and runs code style analyzers, so both switches are what makes the rule exist at all.
     -->
-    <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
-    <WarningsAsErrors>$(WarningsAsErrors);IDE0005</WarningsAsErrors>
-    <!-- The documentation file is here for IDE0005; missing XML comments are not enforced. -->
-    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!--
+      1591: Don't require an XML comment for all public types
+      VSTHRD200: Don't require async methods to end with Async suffix
+    -->
+    <NoWarn>$(NoWarn);1591;VSTHRD200</NoWarn>
+    <!--
+      Forward the CancellationToken to methods accepting one
+    -->
+    <WarningsAsErrors>$(WarningsAsErrors);CA2016;IDE0005</WarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nullable.Extended.Analyzer">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
+    </PackageReference>
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
+  </ItemGroup>
 </Project>

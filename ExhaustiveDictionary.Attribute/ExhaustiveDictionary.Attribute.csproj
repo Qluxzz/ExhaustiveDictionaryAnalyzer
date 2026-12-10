@@ -1,1 +1,12 @@
-﻿<Project Sdk="Microsoft.NET.Sdk" />
+﻿<!--
+  ExhaustiveAttribute.cs is shipped as source (see ExhaustiveDictionary.Package.csproj) and compiled
+  into every consuming project, so these notes live here instead of in the file consumers see:
+
+  - The attribute is intentionally internal. Each consuming project gets its own private copy, which
+    prevents CS0436 ("type conflicts with the imported type") when several projects that include the
+    attribute reference one another, so consumers don't need to limit it to one project via IncludeAssets.
+  - The file has no using directives and uses global:: names. Some consumers enable implicit usings and
+    some don't, and a redundant using would be reported as IDE0005 where implicit usings are on.
+  - It uses a block-scoped namespace because consumers may compile with C# versions older than 10.
+-->
+<Project Sdk="Microsoft.NET.Sdk" />

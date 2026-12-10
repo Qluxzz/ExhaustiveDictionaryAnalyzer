@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
@@ -6,199 +7,188 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
-namespace ExhaustiveDictionary
+namespace ExhaustiveDictionary;
+
+[DiagnosticAnalyzer(LanguageNames.CSharp)]
+public class EnumDictionaryAnalyzer : DiagnosticAnalyzer
 {
-    [DiagnosticAnalyzer(LanguageNames.CSharp)]
-    public class EnumDictionaryAnalyzer : DiagnosticAnalyzer
+    public static readonly DiagnosticDescriptor ExhaustiveRule = new(
+        "EXHAUSTIVEDICT0001",
+        "Dictionary with [Exhaustive] attribute must define values for all Enum keys",
+        "Dictionary '{0}' need to define values for the following keys: {1}",
+        "Usage",
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true
+    );
+
+    public static readonly DiagnosticDescriptor DuplicatedEntryRule = new(
+        "EXHAUSTIVEDICT0002",
+        "Dictionary with [Exhaustive] attribute must define values for all Enum keys",
+        "Dictionary '{0}' has duplicated values for keys: {1}",
+        "Usage",
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true
+    );
+
+    public static readonly DiagnosticDescriptor NotApplicableRule = new(
+        "EXHAUSTIVEDICT0003",
+        "The [Exhaustive] attribute can only be used on a Dictionary where the key is an Enum",
+        messageFormat: "The [Exhaustive] attribute can only be used on a Dictionary where the key is an Enum",
+        category: "Usage",
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true
+    );
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
+        ImmutableArray.Create(ExhaustiveRule, DuplicatedEntryRule, NotApplicableRule);
+
+    public override void Initialize(AnalysisContext context)
     {
-        public static readonly DiagnosticDescriptor ExhaustiveRule = new DiagnosticDescriptor(
-            "EXHAUSTIVEDICT0001",
-            "Dictionary with [Exhaustive] attribute must define values for all Enum keys",
-            "Dictionary '{0}' need to define values for the following keys: {1}",
-            "Usage",
-            DiagnosticSeverity.Warning,
-            isEnabledByDefault: true
+        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+        context.EnableConcurrentExecution();
+        context.RegisterSyntaxNodeAction(
+            AnalyzeDictionaryInitializer,
+            SyntaxKind.FieldDeclaration,
+            SyntaxKind.PropertyDeclaration
         );
+    }
 
-        public static readonly DiagnosticDescriptor DuplicatedEntryRule = new DiagnosticDescriptor(
-            "EXHAUSTIVEDICT0002",
-            "Dictionary with [Exhaustive] attribute must define values for all Enum keys",
-            "Dictionary '{0}' has duplicated values for keys: {1}",
-            "Usage",
-            DiagnosticSeverity.Warning,
-            isEnabledByDefault: true
-        );
-
-        public static readonly DiagnosticDescriptor NotApplicableRule = new DiagnosticDescriptor(
-            "EXHAUSTIVEDICT0003",
-            "The [Exhaustive] attribute can only be used on a Dictionary where the key is an Enum",
-            messageFormat: "The [Exhaustive] attribute can only be used on a Dictionary where the key is an Enum",
-            category: "Usage",
-            DiagnosticSeverity.Warning,
-            isEnabledByDefault: true
-        );
-
-        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
-            ImmutableArray.Create(ExhaustiveRule, DuplicatedEntryRule, NotApplicableRule);
-
-        public override void Initialize(AnalysisContext context)
+    private static void AnalyzeDictionaryInitializer(SyntaxNodeAnalysisContext context)
+    {
+        var node = context.Node;
+        var (typeSyntax, declarations) = node switch
         {
-            context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
-            context.EnableConcurrentExecution();
-            context.RegisterSyntaxNodeAction(
-                AnalyzeDictionaryInitializer,
-                SyntaxKind.FieldDeclaration,
-                SyntaxKind.PropertyDeclaration
+            FieldDeclarationSyntax field => (
+                field.Declaration.Type,
+                field
+                    .Declaration.Variables.Select(variable =>
+                        (variable.Identifier, variable.Initializer)
+                    )
+                    .ToList()
+            ),
+            PropertyDeclarationSyntax property => (
+                property.Type,
+                [(property.Identifier, property.Initializer)]
+            ),
+            // Initialize only registers this action for field and property declarations.
+            _ => throw new InvalidOperationException(
+                $"{nameof(AnalyzeDictionaryInitializer)} was registered for {node.Kind()}, but only handles field and property declarations."
+            ),
+        };
+
+        if (
+            !node.ChildNodes()
+                .OfType<AttributeListSyntax>()
+                .SelectMany(x => x.Attributes)
+                .Any(attribute =>
+                {
+                    return context
+                            .SemanticModel.GetSymbolInfo(attribute, context.CancellationToken)
+                            .Symbol
+                            is IMethodSymbol attributeConstructor
+                        && attributeConstructor.ContainingType.ToString()
+                            == "ExhaustiveDictionary.ExhaustiveAttribute";
+                })
+        )
+            return;
+
+        var declaredType = context
+            .SemanticModel.GetTypeInfo(typeSyntax, context.CancellationToken)
+            .Type;
+
+        if (
+            declaredType is null
+            || SyntaxHelpers.GetDictionaryKeyType(declaredType)
+                is not { TypeKind: TypeKind.Enum } keyType
+        )
+        {
+            foreach (var (identifier, _) in declarations)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(NotApplicableRule, identifier.GetLocation())
+                );
+            }
+            return;
+        }
+
+        var enumValues = keyType
+            .GetMembers()
+            .OfType<IFieldSymbol>()
+            .Where(f => f.HasConstantValue)
+            .ToList();
+
+        foreach (var (identifier, initializer) in declarations)
+        {
+            AnalyzeDeclaration(context, identifier, initializer, enumValues);
+        }
+    }
+
+    private static void AnalyzeDeclaration(
+        SyntaxNodeAnalysisContext context,
+        SyntaxToken identifier,
+        EqualsValueClauseSyntax? initializer,
+        List<IFieldSymbol> enumValues
+    )
+    {
+        var initList = SyntaxHelpers.ExtractInitializerList(initializer);
+
+        if (initList is null || initList.Expressions.Count == 0)
+        {
+            var diagnostic = Diagnostic.Create(
+                ExhaustiveRule,
+                identifier.GetLocation(),
+                identifier.ValueText,
+                string.Join(", ", enumValues.Select(FormatEnumName))
+            );
+            context.ReportDiagnostic(diagnostic);
+            return;
+        }
+
+        var providedKeys = SyntaxHelpers.GetProvidedKeys(
+            initList,
+            context.SemanticModel,
+            context.CancellationToken
+        );
+
+        var duplicatedKeys = enumValues
+            .Where(x => providedKeys.Count(key => Equals(key, x.ConstantValue)) > 1)
+            .Select(FormatEnumName)
+            .ToList();
+
+        if (duplicatedKeys.Count > 0)
+        {
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    DuplicatedEntryRule,
+                    identifier.GetLocation(),
+                    identifier.ValueText,
+                    string.Join(", ", duplicatedKeys)
+                )
             );
         }
 
-        private static void AnalyzeDictionaryInitializer(SyntaxNodeAnalysisContext context)
+        var missingKeys = enumValues
+            .Where(x => !providedKeys.Any(key => Equals(key, x.ConstantValue)))
+            .Select(FormatEnumName)
+            .ToList();
+
+        if (missingKeys.Count > 0)
         {
-            var node = context.Node;
-            TypeSyntax typeSyntax;
-            SyntaxToken identifier;
-            EqualsValueClauseSyntax initializer;
-
-            if (node is FieldDeclarationSyntax fieldDeclaration)
-            {
-                typeSyntax = fieldDeclaration.Declaration.Type;
-                identifier = fieldDeclaration.Declaration.Variables.First().Identifier;
-                initializer = fieldDeclaration.Declaration.Variables.First().Initializer;
-            }
-            else if (node is PropertyDeclarationSyntax propertyDeclaration)
-            {
-                typeSyntax = propertyDeclaration.Type;
-                identifier = propertyDeclaration.Identifier;
-                initializer = propertyDeclaration.Initializer;
-            }
-            else
-            {
-                throw new Exception($"Unhandled node type {node.Kind()}");
-            }
-
-            if (
-                !node.ChildNodes()
-                    .OfType<AttributeListSyntax>()
-                    .SelectMany(x => x.Attributes)
-                    .Any(attribute =>
-                    {
-                        var symbolInfo = context.SemanticModel.GetSymbolInfo(attribute);
-                        var attributeSymbol = symbolInfo.Symbol as IMethodSymbol;
-
-                        if (attributeSymbol == null)
-                            return false;
-
-                        return attributeSymbol.ContainingType.ToString()
-                            == "ExhaustiveDictionary.ExhaustiveAttribute";
-                    })
-            )
-                return;
-
-            var declaredTypeSymbol =
-                context.SemanticModel.GetSymbolInfo(typeSyntax).Symbol?.OriginalDefinition
-                as INamedTypeSymbol;
-            if (!IsDictionaryType(declaredTypeSymbol))
-            {
-                context.ReportDiagnostic(
-                    Diagnostic.Create(NotApplicableRule, identifier.GetLocation())
-                );
-                return;
-            }
-
-            if (
-                !(context.SemanticModel.GetTypeInfo(typeSyntax).Type is INamedTypeSymbol typeSymbol)
-            )
-                return;
-
-            var keyType = typeSymbol.TypeArguments[0];
-            if (keyType.TypeKind != TypeKind.Enum)
-            {
-                context.ReportDiagnostic(
-                    Diagnostic.Create(NotApplicableRule, identifier.GetLocation())
-                );
-                return;
-            }
-
-            var enumValues = keyType
-                .GetMembers()
-                .OfType<IFieldSymbol>()
-                .Where(f => f.HasConstantValue)
-                .ToList();
-
-            var initList = SyntaxHelpers.ExtractInitializerList(initializer);
-
-            if (initList == null || !initList.Expressions.Any())
-            {
-                var diagnostic = Diagnostic.Create(
+            context.ReportDiagnostic(
+                Diagnostic.Create(
                     ExhaustiveRule,
                     identifier.GetLocation(),
                     identifier.ValueText,
-                    string.Join(", ", enumValues.Select(FormatEnumName))
-                );
-                context.ReportDiagnostic(diagnostic);
-                return;
-            }
-
-            var providedKeys = SyntaxHelpers.GetProvidedKeys(initList, context.SemanticModel);
-
-            var duplicatedKeys = enumValues
-                .Where(x => providedKeys.Count(y => y == x.ConstantValue) > 1)
-                .Select(FormatEnumName)
-                .ToList();
-
-            if (duplicatedKeys.Any())
-            {
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
-                        DuplicatedEntryRule,
-                        identifier.GetLocation(),
-                        identifier.ValueText,
-                        string.Join(", ", duplicatedKeys)
-                    )
-                );
-            }
-
-            var missingKeys = enumValues
-                .Where(x => !providedKeys.Contains(x.ConstantValue))
-                .Select(FormatEnumName)
-                .ToList();
-
-            if (missingKeys.Count > 0)
-            {
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
-                        ExhaustiveRule,
-                        identifier.GetLocation(),
-                        identifier.ValueText,
-                        string.Join(", ", missingKeys)
-                    )
-                );
-            }
+                    string.Join(", ", missingKeys)
+                )
+            );
         }
+    }
 
-        private static bool IsDictionaryType(INamedTypeSymbol typeSymbol)
-        {
-            if (typeSymbol == null)
-                return false;
+    private static string FormatEnumName(IFieldSymbol enumValue)
+    {
+        var parts = enumValue.OriginalDefinition.ToString().Split('.');
 
-            if (IsDictionaryInterface(typeSymbol))
-                return true;
-
-            return typeSymbol.AllInterfaces.Any(i => IsDictionaryInterface(i.OriginalDefinition));
-        }
-
-        private static bool IsDictionaryInterface(ISymbol symbol)
-        {
-            var name = symbol.ToString();
-            return name == "System.Collections.Generic.IDictionary<TKey, TValue>"
-                || name == "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>";
-        }
-
-        private static string FormatEnumName(IFieldSymbol enumValue)
-        {
-            var parts = enumValue.OriginalDefinition.ToString().Split('.');
-
-            return string.Join(".", parts[parts.Length - 2], parts[parts.Length - 1]);
-        }
+        return string.Join(".", parts[parts.Length - 2], parts[parts.Length - 1]);
     }
 }

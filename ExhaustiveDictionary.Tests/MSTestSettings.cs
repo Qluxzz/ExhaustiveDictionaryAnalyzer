@@ -14,10 +14,9 @@ internal static class ExhaustiveAttributeSource
 
     private static SourceText ReadEmbeddedSource()
     {
-        using var stream =
-            typeof(ExhaustiveAttributeSource).Assembly.GetManifestResourceStream(
-                "ExhaustiveAttribute.cs"
-            ) ?? throw new InvalidOperationException("Embedded ExhaustiveAttribute.cs not found.");
+        using var stream = typeof(ExhaustiveAttributeSource).Assembly.GetManifestResourceStream(
+            "ExhaustiveAttribute.cs"
+        ) ?? throw new InvalidOperationException("Embedded ExhaustiveAttribute.cs not found.");
         return SourceText.From(stream);
     }
 }
