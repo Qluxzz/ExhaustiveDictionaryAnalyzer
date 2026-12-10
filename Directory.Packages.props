@@ -9,8 +9,15 @@
     <PackageVersion Include="Nullable.Extended.Analyzer" Version="1.19.0" />
     <!-- ExhaustiveDictionary / ExhaustiveDictionary.CodeFixes -->
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0" />
-    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
-    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.12.0" />
+    <!--
+      Don't upgrade these with the other packages. They set the oldest compiler the analyzer loads in:
+      a compiler older than the referenced Roslyn version skips the analyzer with only warning CS9057,
+      so users on an older .NET SDK or Visual Studio would silently lose the checks. 5.0.0 is the
+      Roslyn version .NET 10.0.100 shipped with. Raise it only when the analyzer needs a newer API,
+      and release that as at least a minor version.
+    -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.0.0" />
     <!-- ExhaustiveDictionary.Tests -->
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzer.Testing" Version="1.1.4" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Analyzer.Testing" Version="1.1.4" />
